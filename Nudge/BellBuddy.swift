@@ -52,7 +52,16 @@ private final class BellBuddyControl: UIControl {
     private enum Face: Equatable { case open, blink, left, right, happy }
     private let canvas = UIView()
     private let image = UIImageView()
+    // A fixed pool keeps repeated tapping from accumulating views or animations.
+    private static let maximumHearts = 6
+    private struct HeartPlacement {
+        let x: CGFloat
+        let y: CGFloat
+        let size: CGFloat
+    }
     private var hearts: [UIImageView] = []
+    private var heartPlacements: [HeartPlacement] = []
+    private var previousHeartCount = 0
     private var wantsAnimation = false
     private var running = false
     private var reacting = false
@@ -88,7 +97,7 @@ private final class BellBuddyControl: UIControl {
         image.isUserInteractionEnabled = false
         addSubview(canvas)
         canvas.addSubview(image)
-        for _ in 0..<2 {
+        for _ in 0..<Self.maximumHearts {
             let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
             heart.contentMode = .scaleAspectFit
             heart.alpha = 0
@@ -106,8 +115,14 @@ private final class BellBuddyControl: UIControl {
         super.layoutSubviews()
         canvas.frame = bounds
         image.frame = canvas.bounds
-        hearts[0].frame = CGRect(x: 7, y: 20, width: 16, height: 16)
-        hearts[1].frame = CGRect(x: bounds.width - 25, y: 9, width: 14, height: 14)
+        layoutHearts()
+    }
+
+    private func layoutHearts() {
+        for (heart, placement) in zip(hearts, heartPlacements) {
+            heart.bounds = CGRect(x: 0, y: 0, width: placement.size, height: placement.size)
+            heart.center = CGPoint(x: bounds.width * placement.x, y: bounds.height * placement.y)
+        }
     }
 
     override func didMoveToWindow() {
@@ -180,9 +195,10 @@ private final class BellBuddyControl: UIControl {
     }
 
     @objc private func reaction() {
-        guard running, !reacting else { return }
+        guard running else { return }
         reacting = true
         expressionWork?.cancel()
+        reactionWork?.cancel()
         canvas.layer.removeAnimation(forKey: "idleSway")
         show(.happy)
 
@@ -201,27 +217,66 @@ private final class BellBuddyControl: UIControl {
         group.duration = 1.2
         canvas.layer.add(group, forKey: "happyHop")
 
-        for (index, heart) in hearts.enumerated() {
-            let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0, 0.9, 0]
-            opacity.keyTimes = [0, 0.25, 1]
-            let rise = CABasicAnimation(keyPath: "transform.translation.y")
-            rise.fromValue = 5
-            rise.toValue = -25
-            opacity.duration = 1.2
-            rise.duration = 1.2
-            let float = CAAnimationGroup()
-            float.animations = [opacity, rise]
-            float.duration = 1.2
-            float.beginTime = CACurrentMediaTime() + Double(index) * 0.1
-            heart.layer.add(float, forKey: "happyHeart")
-        }
+        animateHearts()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.running else { return }
             self.reacting = false
             self.startIdle()
         }
         reactionWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
+    private func animateHearts() {
+        // Every tap gets a different count, even when taps arrive mid-reaction.
+        let counts = (2...Self.maximumHearts).filter { $0 != previousHeartCount }
+        let count = counts.randomElement() ?? 3
+        previousHeartCount = count
+        hearts.forEach { $0.layer.removeAllAnimations() }
+
+        // Spread hearts around Buddy instead of piling them over the face.
+        // Normalized placements survive layout passes during an active reaction.
+        let anchors: [CGPoint] = [
+            CGPoint(x: 0.10, y: 0.36), CGPoint(x: 0.90, y: 0.30),
+            CGPoint(x: 0.25, y: 0.17), CGPoint(x: 0.75, y: 0.13),
+            CGPoint(x: 0.10, y: 0.62), CGPoint(x: 0.90, y: 0.57)
+        ]
+        heartPlacements = anchors.shuffled().prefix(count).map { anchor in
+            HeartPlacement(x: anchor.x + CGFloat.random(in: -0.035...0.035),
+                           y: anchor.y + CGFloat.random(in: -0.045...0.045),
+                           size: CGFloat.random(in: 10...22))
+        }
+        layoutHearts()
+        let colors: [UIColor] = [tintColor, UIColor(red: 0.91, green: 0.38, blue: 0.45, alpha: 1),
+                                UIColor(red: 0.96, green: 0.56, blue: 0.59, alpha: 1)]
+        for index in 0..<count {
+            let heart = hearts[index]
+            heart.image = UIImage(systemName: Int.random(in: 0..<4) == 0 ? "heart" : "heart.fill")
+            heart.tintColor = colors.randomElement() ?? tintColor
+            let duration = Double.random(in: 0.95...1.25)
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = [0, 1, 0.85, 0]
+            opacity.keyTimes = [0, 0.18, 0.55, 1]
+            let rise = CABasicAnimation(keyPath: "transform.translation.y")
+            rise.fromValue = 5
+            rise.toValue = -CGFloat.random(in: 18...37)
+            let drift = CABasicAnimation(keyPath: "transform.translation.x")
+            drift.fromValue = 0
+            drift.toValue = CGFloat.random(in: 7...18) * (heartPlacements[index].x < 0.5 ? -1 : 1)
+            let pop = CAKeyframeAnimation(keyPath: "transform.scale")
+            pop.values = [0.35, 1.15, 1, 0.7]
+            pop.keyTimes = [0, 0.22, 0.45, 1]
+            let tilt = CABasicAnimation(keyPath: "transform.rotation.z")
+            tilt.fromValue = CGFloat.random(in: -0.25...0.25)
+            tilt.toValue = CGFloat.random(in: -0.5...0.5)
+            let animations: [CAAnimation] = [opacity, rise, drift, pop, tilt]
+            animations.forEach { $0.duration = duration }
+            let burst = CAAnimationGroup()
+            burst.animations = animations
+            burst.duration = duration
+            burst.beginTime = heart.layer.convertTime(CACurrentMediaTime(), from: nil)
+                + Double.random(in: 0...0.22)
+            heart.layer.add(burst, forKey: "happyHeart")
+        }
     }
 }
