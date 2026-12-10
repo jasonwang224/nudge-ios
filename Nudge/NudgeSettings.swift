@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 @MainActor
 struct NudgeSettings: View {
     @ObservedObject var store: ReminderStore
+    @ObservedObject private var automaticBackup = AutomaticBackup.shared
     @Binding var appearance: NudgeAppearance
     let palette: NudgePalette
 
     @Environment(\.openURL) private var openURL
     @State private var exporting = false
+    @State private var choosingBackupFolder = false
     @State private var showingBackupHelp = false
     @State private var importing = false
     @State private var document = ReminderBackupDocument()
@@ -27,13 +29,13 @@ struct NudgeSettings: View {
         }
         switch store.backupStatus {
         case "Automatic backup is ready.", "Recovered your reminders from the automatic backup.":
-            return ("Automatic backup is on", "Recover your reminders if data is damaged.",
+            return ("Automatic recovery copy is on", "Recover your reminders if data is damaged.",
                     "checkmark.shield", palette.green)
         case "Automatic backup starts with your first saved reminder.":
-            return ("Automatic backup is on", "Starts with your first saved reminder.",
+            return ("Automatic recovery copy is on", "Starts with your first saved reminder.",
                     "shield", palette.green)
-        case "Checking automatic backup…":
-            return ("Checking automatic backup…", "Checking your recovery copy.",
+        case "Checking automatic backupâ€¦":
+            return ("Checking automatic backupâ€¦", "Checking your recovery copy.",
                     "clock", palette.secondary)
         default:
             return ("Backup needs attention", store.backupStatus,
@@ -125,6 +127,7 @@ struct NudgeSettings: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 6)
                     .nudgePanel(palette, fill: palette.sage, radius: 18)
+                    dailyExportCard
                 }
                 VStack(spacing: 7) {
                     Text(versionLabel).font(.caption)
@@ -137,10 +140,16 @@ struct NudgeSettings: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 20)
         }
+        .sheet(isPresented: $choosingBackupFolder) {
+            BackupFolderPicker(selected: { url in
+                choosingBackupFolder = false
+                Task { await automaticBackup.selectFolder(url) }
+            }, cancelled: { choosingBackupFolder = false })
+        }
         .alert("About backup", isPresented: $showingBackupHelp) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("The app keeps a verified recovery copy on this iPhone and can restore it if the main database is damaged. Export a separate file to protect against deleting the app or losing your phone.\n\nExport includes completed reminders. Import adds missing reminders; existing and previously deleted reminders are skipped. App defaults and appearance stay unchanged.")
+            Text("The app keeps a verified recovery copy on this iPhone and can restore it if the main database is damaged. Daily exports save separate files in your chosen folder. Choose Downloads once to allow access. Exports run when due while the app is open, and in the background when iOS allows. Keep a copy in iCloud Drive or elsewhere to protect against losing your phone.\n\nExport includes completed reminders. Import adds missing reminders; existing and previously deleted reminders are skipped. App defaults and appearance stay unchanged.")
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .json,
                       defaultFilename: "Reminders-backup") { result in
@@ -177,6 +186,62 @@ struct NudgeSettings: View {
         .background(palette.paper.ignoresSafeArea())
 
     }
+
+    private var dailyExportCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Daily exports", systemImage: "folder.badge.gearshape")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(palette.ink)
+            Text(automaticBackup.isConfigured
+                 ? "Every day · Keep the latest 7 backups"
+                 : "Choose your Downloads folder to start daily backups.")
+                .font(.caption).foregroundStyle(palette.secondary)
+            if automaticBackup.isConfigured {
+                Text("Folder: \(automaticBackup.folderName) / Nudge Backups")
+                    .font(.caption).foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Last successful backup").font(.caption.weight(.semibold))
+                if let last = automaticBackup.lastSuccess {
+                    Text(last.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(palette.secondary)
+                } else {
+                    Text("Not yet").font(.caption).foregroundStyle(palette.secondary)
+                }
+            }
+            if automaticBackup.isExporting {
+                HStack(spacing: 8) {
+                    ProgressView().tint(palette.green)
+                    Text("Saving backup…").font(.caption).foregroundStyle(palette.secondary)
+                }
+            }
+            if let issue = automaticBackup.issue {
+                Text(issue).font(.caption).foregroundStyle(palette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 18) {
+                Button { choosingBackupFolder = true } label: {
+                    Label(automaticBackup.isConfigured ? "Change folder" : "Choose Downloads",
+                          systemImage: "folder")
+                        .frame(minHeight: 44)
+                }
+                if automaticBackup.isConfigured && automaticBackup.issue != nil {
+                    Button("Retry") { Task { await automaticBackup.retry() } }
+                        .frame(minHeight: 44)
+                }
+            }
+            .font(.caption.weight(.semibold)).buttonStyle(.plain)
+            .foregroundStyle(palette.green).disabled(automaticBackup.isExporting)
+            Text("If iOS delays a background export, the app catches up when you open it. Only this app’s automatic exports are rotated; other files stay untouched.")
+                .font(.caption2).foregroundStyle(palette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nudgePanel(palette, fill: palette.sage, radius: 18)
+    }
+
 }
 
 

@@ -41,3 +41,9 @@ done
 xcrun swiftc "$root/Nudge/NotificationDelegateCompletion.swift" \
     "$root/Checks/NotificationCompletion/main.swift" -o "$check_dir/notification-completion"
 "$check_dir/notification-completion"
+
+# Daily export rotation must preserve all unrelated files and older backups on failure.
+xcrun swiftc "$root/Nudge/Reminder.swift" "$root/Nudge/ReminderDatabase.swift" \
+    "$root/Nudge/AutomaticBackupFiles.swift" "$root/Checks/AutomaticBackup/main.swift" \
+    -o "$check_dir/automatic-backup-checks"
+"$check_dir/automatic-backup-checks"

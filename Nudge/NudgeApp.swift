@@ -76,12 +76,24 @@ struct NudgeApp: App {
                     guard scenePhase == .active else { return }
                     await AppDelegate.trimDeliveredNags(in: .current())
                 }
+                .task(id: scenePhase) {
+                    guard scenePhase == .active else { return }
+                    // Catch up on launch and also when midnight passes with the app open.
+                    while !Task.isCancelled {
+                        await AutomaticBackup.shared.exportIfDue()
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { store.refresh() }
+                    if phase == .background { AutomaticBackup.shared.scheduleNextRefresh() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
                     store.refresh()
                 }
+        }
+        .backgroundTask(.appRefresh(AutomaticBackup.taskIdentifier)) {
+            await AutomaticBackup.shared.exportIfDue()
         }
     }
 }
